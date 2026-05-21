@@ -6,7 +6,6 @@ import {
   FileSpreadsheet,
   Upload,
   X,
-  Play,
   RotateCcw,
   SlidersHorizontal,
   HelpCircle,
@@ -14,33 +13,58 @@ import {
   Check,
   FileDown,
   Trash2,
-  ListRestart,
-  BarChart,
-  LayoutDashboard,
   Brain,
   MessageSquare,
   AlertCircle,
   Clock,
-  ExternalLink,
   ChevronRight,
   ZoomIn,
-  ZoomOut
+  ZoomOut,
+  Key,
+  Eye,
+  EyeOff
 } from "lucide-react";
-import { CSV_TEMPLATES, SYSTEM_INSTRUCTION_PRESETS } from "./data/templates";
 import { parseCSV } from "./utils/csvParser";
 import CsvTablePreview from "./components/CsvTablePreview";
 import DataVisualizer from "./components/DataVisualizer";
-import { AnalysisRecord, CsvTemplate, SystemInstructionsPreset } from "./types";
+import { AnalysisRecord } from "./types";
+import { GoogleGenAI } from "@google/genai";
+
+const DEFAULT_SYSTEM_INSTRUCTION = `你是一位專業的資料分析師。
+你的任務是接收一段 CSV 或表格結構的原始數據，理解其欄位意義，並提出精確的摘要報告與洞察。
+
+請務必嚴格遵循以下 Markdown 輸出格式：
+
+### 1. 📊 資料概況與欄位理解
+簡要說明這份資料的主題是什麼，並列出關鍵欄位的意義。
+
+### 2. ⚠️ 異常與缺值檢查
+檢查資料中是否有空白（例如缺少數量或金額）、極端值（例如不合理的高價），並將發現的異常項目條列出來。若無異常，說明「未發現明顯異常」。
+
+### 3. 📈 統計與趨勢洞察
+請回答以下問題的總結：
+- **總計概況**：銷售數量或總金額的大概加總。
+- **分類表現**：哪個業務員或哪項產品表現最好？
+- **業務建議**：從數據中給出 1-2 個可以執行的商業建議。
+
+請以 Markdown 格式輸出，所有繁體中文部分必須使用**繁體中文**回覆，不要包含任何額外的問候語或結語。`;
 
 export default function App() {
+  // State for API Key
+  const [apiKey, setApiKey] = useState<string>(() => {
+    return localStorage.getItem("gemini_api_key") || (import.meta.env.VITE_GEMINI_API_KEY as string) || "";
+  });
+  const [showApiKey, setShowApiKey] = useState<boolean>(false);
+  const [isKeySaved, setIsKeySaved] = useState<boolean>(() => {
+    return !!localStorage.getItem("gemini_api_key");
+  });
+
   // State variables for inputs
   const [csvText, setCsvText] = useState<string>("");
   const [userCsvName, setUserCsvName] = useState<string>("");
-  const [selectedTemplateId, setSelectedTemplateId] = useState<string>("");
   
   // State variables for system instructions & analytics focus
-  const [selectedPresetId, setSelectedPresetId] = useState<string>(SYSTEM_INSTRUCTION_PRESETS[0].id);
-  const [systemInstruction, setSystemInstruction] = useState<string>(SYSTEM_INSTRUCTION_PRESETS[0].instruction);
+  const [systemInstruction, setSystemInstruction] = useState<string>(DEFAULT_SYSTEM_INSTRUCTION);
   const [customQuestion, setCustomQuestion] = useState<string>("");
 
   // Result and Loading state
@@ -51,7 +75,6 @@ export default function App() {
   
   // UX Features
   const [copied, setCopied] = useState<boolean>(false);
-  const [viewHistoryRecord, setViewHistoryRecord] = useState<AnalysisRecord | null>(null);
   const [textSize, setTextSize] = useState<"sm" | "base" | "lg">("base");
   const [history, setHistory] = useState<AnalysisRecord[]>([]);
   const [isDragging, setIsDragging] = useState<boolean>(false);
@@ -65,7 +88,7 @@ export default function App() {
 
   // Load History from localStorage
   useEffect(() => {
-    const saved = localStorage.getItem("ai_analytics_history");
+    const saved = localStorage.getItem("ai_analytics_history_v2");
     if (saved) {
       try {
         setHistory(JSON.parse(saved));
@@ -75,21 +98,15 @@ export default function App() {
     }
   }, []);
 
-  // Update System Instruction when choosing preset
-  const handlePresetChange = (presetId: string) => {
-    setSelectedPresetId(presetId);
-    const selected = SYSTEM_INSTRUCTION_PRESETS.find(p => p.id === presetId);
-    if (selected) {
-      setSystemInstruction(selected.instruction);
+  // Save API Key to localStorage
+  const handleSaveApiKey = () => {
+    if (apiKey.trim()) {
+      localStorage.setItem("gemini_api_key", apiKey.trim());
+      setIsKeySaved(true);
+    } else {
+      localStorage.removeItem("gemini_api_key");
+      setIsKeySaved(false);
     }
-  };
-
-  // One-click load template
-  const handleLoadTemplate = (template: CsvTemplate) => {
-    setCsvText(template.csvContent);
-    setUserCsvName(`${template.name}.csv`);
-    setSelectedTemplateId(template.id);
-    setErrorMessage("");
   };
 
   // File Upload Handlers
@@ -109,7 +126,6 @@ export default function App() {
       const text = event.target?.result as string;
       setCsvText(text);
       setUserCsvName(file.name);
-      setSelectedTemplateId(""); // custom uploaded CSV
       setErrorMessage("");
     };
     reader.readAsText(file);
@@ -138,7 +154,6 @@ export default function App() {
   const handleClear = () => {
     setCsvText("");
     setUserCsvName("");
-    setSelectedTemplateId("");
     setCustomQuestion("");
     setErrorMessage("");
     setInsights("");
@@ -153,14 +168,6 @@ export default function App() {
     setUserCsvName(item.csvName);
     setCustomQuestion(item.question);
     setInsights(item.insights);
-    // Find matching preset by title
-    const matchPreset = SYSTEM_INSTRUCTION_PRESETS.find(p => p.title === item.presetTitle);
-    if (matchPreset) {
-      setSelectedPresetId(matchPreset.id);
-      setSystemInstruction(matchPreset.instruction);
-    } else {
-      setSelectedPresetId("custom");
-    }
     
     // Smooth scroll to insights/preview
     setTimeout(() => {
@@ -173,14 +180,14 @@ export default function App() {
     e.stopPropagation();
     const filtered = history.filter(h => h.id !== id);
     setHistory(filtered);
-    localStorage.setItem("ai_analytics_history", JSON.stringify(filtered));
+    localStorage.setItem("ai_analytics_history_v2", JSON.stringify(filtered));
   };
 
   // Clear all history
   const handleClearAllHistory = () => {
     if (window.confirm("確定要清除所有分析歷史紀錄嗎？這項動作無法復原。")) {
       setHistory([]);
-      localStorage.removeItem("ai_analytics_history");
+      localStorage.removeItem("ai_analytics_history_v2");
     }
   };
 
@@ -188,8 +195,8 @@ export default function App() {
   const loadingPhrases = [
     "正在解析並剖析 CSV 數據列與特徵...",
     "正在盤點數值與類別特徵數...",
-    "正在連接 Google Gemini 伺服器...",
-    "正在帶入您的 System Instructions 系統策略角色...",
+    "正在初始化 Google Gemini API 用戶端...",
+    "正在載入系統策略指令角色定位...",
     "Gemini 正在遍歷大數據特徵進行矩陣演繹...",
     "正在進行回測發現、趨勢歸納性推導...",
     "正在生成您訂閱的深度洞察、異常痛點分析...",
@@ -210,10 +217,14 @@ export default function App() {
     return () => clearInterval(intervalId);
   }, [loading]);
 
-  // Main HTTP API Call logically mapped to node server.ts
+  // Client-side API Call via GoogleGenAI SDK
   const handleTriggerAnalysis = async () => {
+    if (!apiKey.trim()) {
+      setErrorMessage("請先設定您的 Gemini API 金鑰 (GEMINI_API_KEY)！您可以直接在上方設定欄輸入，或在專案根目錄配置 .env.local 檔案。");
+      return;
+    }
     if (!csvText.trim()) {
-      setErrorMessage("請提供 CSV 數據內容！您可以直接貼在文字方塊，或是點按「載入範例資料」快速嘗試。");
+      setErrorMessage("請提供 CSV 數據內容！您可以直接貼在文字方塊，或是拖曳上傳本地 CSV 檔案。");
       return;
     }
     
@@ -222,41 +233,44 @@ export default function App() {
     setInsights("");
 
     try {
-      const response = await fetch("/api/analyze", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          csvData: csvText,
-          question: customQuestion,
-          systemInstruction: systemInstruction
-        })
+      // Initialize GoogleGenAI SDK on client side
+      const ai = new GoogleGenAI({ apiKey: apiKey.trim() });
+      
+      const prompt = `
+這是使用者提供需要分析的 CSV 數據內容：
+\`\`\`csv
+${csvText}
+\`\`\`
+
+${customQuestion && customQuestion.trim() ? `使用者特別關注的問題與想獲得的解答：\n${customQuestion}` : "請全面分析這份數據。"}
+
+請嚴格根據隨附的系統自訂角色指示（System Instruction）進行深入拆解，產出詳實、專業且高水準的繁體中文分析洞察。`;
+
+      const response = await ai.models.generateContent({
+        model: "gemini-2.5-flash",
+        contents: prompt,
+        config: {
+          systemInstruction: systemInstruction || DEFAULT_SYSTEM_INSTRUCTION,
+          temperature: 0.2,
+        }
       });
 
-      const data = await response.json();
-      
-      if (!response.ok) {
-        throw new Error(data.error || "在與伺服器進行數據傳輸期間發生未知錯誤。");
-      }
-
-      setInsights(data.result);
+      const resultText = response.text || "AI 數據分析未產生任何內容。";
+      setInsights(resultText);
 
       // Save record in history locally
-      const presetObj = SYSTEM_INSTRUCTION_PRESETS.find(p => p.id === selectedPresetId);
       const newRecord: AnalysisRecord = {
         id: crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).substring(7),
         timestamp: new Date().toLocaleString("zh-TW", { timeZone: "Asia/Taipei" }),
         csvName: userCsvName || "自訂極簡數據段",
         csvContent: csvText,
-        presetTitle: presetObj ? presetObj.title : "自訂角色指示",
         question: customQuestion,
-        insights: data.result
+        insights: resultText
       };
 
       const updatedHistory = [newRecord, ...history].slice(0, 10);
       setHistory(updatedHistory);
-      localStorage.setItem("ai_analytics_history", JSON.stringify(updatedHistory));
+      localStorage.setItem("ai_analytics_history_v2", JSON.stringify(updatedHistory));
 
       // Scroll to insights smoothly
       setTimeout(() => {
@@ -265,7 +279,7 @@ export default function App() {
 
     } catch (err: any) {
       console.error(err);
-      setErrorMessage(err.message || "發生連線問題，請確認您的伺服器是否正常架起。");
+      setErrorMessage(err.message || "呼叫 Gemini API 時發生錯誤，請檢查您的金鑰是否正確，或網路連線是否正常。");
     } finally {
       setLoading(false);
     }
@@ -297,8 +311,8 @@ export default function App() {
   };
 
   const textSizes = {
-    sm: "text-gray-400 text-xs sm:text-sm prose-sm leading-relaxed",
-    base: "text-gray-305 text-sm sm:text-base prose-base leading-relaxed",
+    sm: "text-gray-405 text-xs sm:text-sm prose-sm leading-relaxed",
+    base: "text-gray-300 text-sm sm:text-base prose-base leading-relaxed",
     lg: "text-gray-200 text-base sm:text-lg prose-lg leading-loose"
   };
 
@@ -384,20 +398,26 @@ export default function App() {
             </div>
             <div>
               <h1 className="font-bold text-white tracking-tight text-sm sm:text-base md:text-lg flex items-center gap-2">
-                AI 數據分析與洞察專家
-                <span className="text-[10px] font-mono text-blue-400 bg-blue-900/30 px-2 py-0.5 rounded border border-blue-500/30 ml-2">PRO V2.5</span>
+                AI 數據分析與洞察工具
               </h1>
               <span className="text-[10px] sm:text-xs text-gray-400 font-medium hidden sm:inline">
-                以 Google Gemini 3.5-Flash 大型自然語言模型驅動 • 深度多特徵迴歸矩陣分析
+                由 Google Gemini 自然語言模型驅動 • 零伺服器架構的純前端分析工具
               </span>
             </div>
           </div>
           
           <div className="flex items-center gap-2.5">
-            <span className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-mono font-semibold bg-blue-950/40 text-blue-400 border border-blue-500/30">
-              <span className="w-1.5 h-1.5 bg-green-550 bg-green-500 rounded-full shadow-[0_0_8px_#10b981] animate-pulse"></span>
-              Gemini 1.5 Pro 已連接
-            </span>
+            {apiKey ? (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-mono font-semibold bg-emerald-950/40 text-emerald-400 border border-emerald-500/30">
+                <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full shadow-[0_0_8px_#10b981] animate-pulse"></span>
+                API 金鑰已設定
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-mono font-semibold bg-amber-950/40 text-amber-500 border border-amber-500/30">
+                <span className="w-1.5 h-1.5 bg-amber-500 rounded-full animate-ping"></span>
+                請設定 API 金鑰
+              </span>
+            )}
           </div>
         </div>
       </header>
@@ -407,9 +427,56 @@ export default function App() {
         {/* Left Panel Action Columns (5 cols) */}
         <section className="lg:col-span-5 flex flex-col gap-6">
           
+          {/* API Key Configuration Card */}
+          <div className="bg-[#0b0b14] border border-white/10 rounded-2xl shadow-2xl p-6 flex flex-col gap-4">
+            <h2 className="font-bold text-white text-base flex items-center gap-2 border-b border-white/10 pb-3">
+              <Key className="w-4 h-4 text-blue-400" />
+              Gemini API 設定
+            </h2>
+            
+            <div className="flex flex-col gap-2">
+              <label className="text-xs font-semibold text-gray-400 flex items-center justify-between">
+                <span>請輸入 Gemini API Key</span>
+                <span className="text-[10px] text-gray-505 font-mono">GEMINI_API_KEY</span>
+              </label>
+              
+              <div className="relative flex items-center">
+                <input
+                  type={showApiKey ? "text" : "password"}
+                  value={apiKey}
+                  onChange={(e) => {
+                    setApiKey(e.target.value);
+                    setIsKeySaved(false);
+                  }}
+                  className="w-full bg-[#0a0a14] border border-white/10 rounded-xl pl-3 pr-10 py-2.5 text-xs text-gray-300 focus:outline-none focus:border-blue-500/50 font-mono"
+                  placeholder="AI_Studio_API_Key_..."
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowApiKey(!showApiKey)}
+                  className="absolute right-3 text-gray-400 hover:text-white transition-colors"
+                >
+                  {showApiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              
+              <div className="flex items-center justify-between mt-1">
+                <span className="text-[10px] text-gray-500">
+                  {isKeySaved ? "✓ 金鑰已儲存至瀏覽器本機快取" : "金鑰尚未儲存"}
+                </span>
+                <button
+                  onClick={handleSaveApiKey}
+                  className="text-xs font-semibold text-blue-400 hover:text-blue-300 bg-blue-950/40 hover:bg-blue-900/30 border border-blue-500/20 px-3 py-1.5 rounded-lg transition-all cursor-pointer"
+                >
+                  儲存金鑰
+                </button>
+              </div>
+            </div>
+          </div>
+
           {/* STEP 1 Card: Data Import */}
           <div className="bg-[#0b0b14] border border-white/10 rounded-2xl shadow-2xl p-6 flex flex-col gap-5">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <h2 className="font-bold text-white text-base flex items-center gap-2">
                 <span className="w-6 h-6 rounded-full bg-blue-600 text-white text-xs inline-flex items-center justify-center font-bold font-mono">1</span>
                 貼上或載入 CSV 數據
@@ -417,40 +484,12 @@ export default function App() {
               {csvText && (
                 <button
                   onClick={handleClear}
-                  className="text-xs text-rose-400 hover:text-rose-300 font-semibold flex items-center gap-1 transition-all px-2.5 py-1 hover:bg-rose-950/30 border border-rose-500/20 rounded-lg cursor-pointer"
+                  className="text-xs text-rose-450 text-rose-400 hover:text-rose-300 font-semibold flex items-center gap-1 transition-all px-2.5 py-1 hover:bg-rose-950/30 border border-rose-500/20 rounded-lg cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  清空重置
+                  清空數據
                 </button>
               )}
-            </div>
-
-            {/* Quick Presets Selection */}
-            <div>
-              <span className="block text-xs font-semibold text-blue-300 uppercase tracking-wider mb-2.5">
-                💡 快速載入精彩範例數據集
-              </span>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                {CSV_TEMPLATES.map((temp) => (
-                  <button
-                    key={temp.id}
-                    onClick={() => handleLoadTemplate(temp)}
-                    className={`flex flex-col text-left px-3 py-2 rounded-xl border transition-all text-xs cursor-pointer ${
-                      selectedTemplateId === temp.id
-                        ? "bg-blue-950/40 border-blue-500/40 ring-1 ring-blue-500/30 font-semibold text-white"
-                        : "bg-black/25 border-white/10 hover:border-white/20 text-gray-300 hover:bg-black/30"
-                    }`}
-                  >
-                    <span className="text-sm mb-1">{temp.emoji}</span>
-                    <strong className="font-semibold block text-white leading-tight">
-                      {temp.name}
-                    </strong>
-                    <span className="text-[10px] text-gray-400 mt-1 truncate w-full">
-                      {temp.description}
-                    </span>
-                  </button>
-                ))}
-              </div>
             </div>
 
             {/* Drag & Drop Upload Container */}
@@ -481,8 +520,8 @@ export default function App() {
                     "選取或拖曳本地 .csv 檔案至此"
                   )}
                 </span>
-                <span className="text-[10px] text-gray-500 mt-1">
-                  支援標準 CSV 檔案，將自動解析編格欄位 (UTF-8 編碼)
+                <span className="text-[10px] text-gray-505 mt-1">
+                  支援標準 CSV 檔案，第一列需為欄位名稱
                 </span>
               </div>
             </div>
@@ -492,7 +531,7 @@ export default function App() {
               <label className="text-xs font-semibold text-blue-300 uppercase tracking-wider mb-2 flex items-center justify-between">
                 <span>編輯或貼上 CSV 純文字</span>
                 {parsedData.rows.length > 0 && (
-                  <span className="text-[10px] text-green-400 font-mono bg-green-950/30 border border-green-550/30 px-2 py-0.5 rounded">
+                  <span className="text-[10px] text-green-455 text-green-400 font-mono bg-green-950/30 border border-green-500/30 px-2 py-0.5 rounded">
                     ROWS: {parsedData.rows.length} × {parsedData.headers.length}
                   </span>
                 )}
@@ -502,10 +541,9 @@ export default function App() {
                 onChange={(e) => {
                   setCsvText(e.target.value);
                   setUserCsvName(userCsvName ? userCsvName : "手動編輯.csv");
-                  setSelectedTemplateId(""); // custom modified
                 }}
                 className="relative w-full h-44 bg-[#0a0a14] border border-white/10 rounded-xl px-3 py-2.5 font-mono text-xs text-gray-300 focus:outline-none focus:border-blue-500/50 resize-y leading-relaxed"
-                placeholder="請利用上方範例載入，或是直接貼上逗號分隔的 (CSV) 純文字報表資料。第一列必須是欄位名稱（Headers）。"
+                placeholder="請貼上以逗號分隔的 (CSV) 純文字資料。第一列必須是欄位名稱（Headers）。"
               />
             </div>
           </div>
@@ -517,31 +555,6 @@ export default function App() {
               設定 AI 策略與分析指令
             </h2>
 
-            {/* AI Presets Selector */}
-            <div>
-              <span className="block text-xs font-semibold text-blue-300 uppercase tracking-wider mb-2">
-                👥 自訂 AI 的行為角色 (System Instruction Preset)
-              </span>
-              <div className="grid grid-cols-2 gap-2">
-                {SYSTEM_INSTRUCTION_PRESETS.map((p) => (
-                  <button
-                    key={p.id}
-                    onClick={() => handlePresetChange(p.id)}
-                    className={`flex flex-col text-left px-3 py-2 border transition-all text-xs rounded-xl cursor-pointer ${
-                      selectedPresetId === p.id
-                        ? "bg-blue-950/40 border-blue-500/40 ring-1 ring-blue-500/30 font-semibold text-white"
-                        : "bg-black/25 border-white/10 hover:border-white/20 text-gray-300 hover:bg-black/30"
-                    }`}
-                  >
-                    <strong className="font-semibold block mb-0.5 text-white">{p.title}</strong>
-                    <span className="text-[10px] text-gray-400 mt-1 truncate w-full">
-                      {p.role}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-
             {/* System Instruction Viewer */}
             <div className="flex flex-col">
               <span className="text-xs font-semibold text-gray-400 mb-1.5 flex items-center justify-between">
@@ -550,10 +563,7 @@ export default function App() {
               </span>
               <textarea
                 value={systemInstruction}
-                onChange={(e) => {
-                  setSystemInstruction(e.target.value);
-                  setSelectedPresetId("custom");
-                }}
+                onChange={(e) => setSystemInstruction(e.target.value)}
                 className="w-full h-32 bg-[#0a0a14] border border-white/10 rounded-xl px-3 py-2.5 text-xs text-gray-300 focus:outline-none focus:border-blue-500/50 leading-relaxed font-sans"
                 placeholder="輸入您想灌輸給 AI 解讀數據時的定位背景，這將大幅度左右 AI 的切入視角與輸出項目..."
               />
@@ -585,7 +595,7 @@ export default function App() {
               {loading ? (
                 <div className="flex items-center gap-2">
                   <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
-                  <span>分研細算中... 請稍候</span>
+                  <span>分析演算中... 請稍候</span>
                 </div>
               ) : (
                 <>
@@ -629,8 +639,6 @@ export default function App() {
                     <div className="truncate min-w-0 flex-1">
                       <div className="flex items-center gap-1 text-[10px] text-gray-500">
                         <span>{record.timestamp}</span>
-                        <span>•</span>
-                        <span className="font-medium text-blue-400">{record.presetTitle}</span>
                       </div>
                       <h4 className="font-semibold text-gray-200 mt-1 truncate">
                         📄 {record.csvName}
@@ -685,7 +693,7 @@ export default function App() {
                       : "text-gray-400 hover:text-white"
                   }`}
                 >
-                  <BarChart className="w-4 h-4" />
+                  <Brain className="w-4 h-4" />
                   趨勢圖表 📊
                 </button>
               </div>
@@ -704,8 +712,8 @@ export default function App() {
             <div className="bg-[#0b0b14] border border-white/10 border-dashed rounded-3xl p-12 text-center flex flex-col items-center justify-center h-72 shadow-2xl">
               <FileSpreadsheet className="w-16 h-16 text-gray-600 stroke-1 mb-4 animate-bounce" />
               <h3 className="font-bold text-white text-sm md:text-base">等待貼上或載入數據檔案</h3>
-              <p className="text-gray-400 text-xs mt-2 max-w-sm leading-relaxed">
-                數據分析與圖表將在您貼入 CSV 或點擊左側「範例數據」時立即在此渲染成精美的視覺互動視圖。
+              <p className="text-gray-450 text-xs mt-2 max-w-sm leading-relaxed">
+                數據分析與圖表將在您貼入 CSV 或上傳檔案時立即在此渲染成精美的視覺互動視圖。
               </p>
             </div>
           )}
@@ -713,7 +721,7 @@ export default function App() {
           {/* AI INSIGHTS RESULT AREA */}
           <div
             ref={insightsRef}
-            className="bg-[#0b0b14] border border-white/10 rounded-2xl shadow-2xl overflow-hidden scroll-mt-20 flex flex-col"
+            className="bg-[#0b0b14] border border-white/10 rounded-2xl shadow-2xl overflow-hidden scroll-mt-20 flex flex-col flex-1"
           >
             {/* Header elements for outputs */}
             <div className="px-6 py-4 bg-black/40 border-b border-white/10 flex flex-wrap gap-4 items-center justify-between">
@@ -726,7 +734,7 @@ export default function App() {
                     AI 分析洞察報告
                   </h3>
                   <p className="text-xs text-gray-400 mt-0.5">
-                    由 Gemini 超大型語言模型精密推演出具智慧度的拆解。
+                    由 Gemini 語言模型直接於您的瀏覽器推演出具智慧度的數據拆解。
                   </p>
                 </div>
               </div>
@@ -830,42 +838,25 @@ export default function App() {
                   <Brain className="w-16 h-16 text-gray-700 stroke-1 mb-4" />
                   <p className="text-gray-300 font-medium text-sm">此處尚未有 AI 剖析報告內容</p>
                   <p className="text-gray-500 text-xs mt-1.5 max-w-xs leading-normal">
-                    設定好左側 CSV 的數據與您的調研指令後，點擊上方【開始 AI 分析數據與產生洞察】按鈕，報告將在幾秒內呈現。
+                    設定您的 Gemini API 金鑰與 CSV 數據後，點擊上方【開始 AI 智慧分析】按鈕，報告將在此呈現。
                   </p>
                 </div>
               )}
             </div>
-            
-            {/* Status bar */}
-            {rewards_status_bar_render_fallback(insights, loading)}
           </div>
         </section>
       </main>
 
       {/* Bottom Info Footer */}
       <footer className="h-12 bg-black/60 flex items-center px-8 text-[11px] text-gray-500 border-t border-white/5 justify-between font-mono">
-        <div className="flex space-x-6">
-          <span>SYSTEM_INSTRUCTION: [ROLE: DATA_ANALYST] [FORMAT: MARKDOWN] [LANG: TRADITIONAL_CHINESE]</span>
+        <div>
+          <span>AI 數據分析與洞察工具</span>
         </div>
         <div className="flex space-x-4">
-          <span>ENCRYPTION: AES-250</span>
-          <span>MEMORY: OPTIMIZED</span>
+          <span>純前端架構 (Client-Only)</span>
+          <span>Google GenAI SDK</span>
         </div>
       </footer>
-    </div>
-  );
-}
-
-// Support fallback/helper function inside App.tsx scope to draw the bottom meta metrics bar smoothly
-function rewards_status_bar_render_fallback(insights: string, loading: boolean) {
-  if (loading || !insights) return null;
-  const wordCount = insights ? insights.length : 0;
-  const tokenConsump = Math.round(wordCount * 1.25 + 110);
-  return (
-    <div className="h-10 bg-black/40 border-t border-white/5 px-4 flex items-center justify-between text-[10px] text-gray-500 uppercase tracking-widest font-mono">
-      <span>AI 生成時間: ~1.2s</span>
-      <span>Token 消耗: {tokenConsump}</span>
-      <span>模型評分: 9.8/10</span>
     </div>
   );
 }
