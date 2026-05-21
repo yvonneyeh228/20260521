@@ -4,13 +4,13 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "netlify dev",
+    "dev:vite": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
     "lint": "tsc --noEmit"
   },
   "dependencies": {
-    "@google/genai": "^1.29.0",
     "@tailwindcss/vite": "^4.1.14",
     "@vitejs/plugin-react": "^5.0.4",
     "lucide-react": "^0.546.0",
@@ -22,8 +22,11 @@
     "vite": "^6.2.3"
   },
   "devDependencies": {
+    "@google/genai": "^1.29.0",
+    "@netlify/functions": "^3.0.0",
     "@types/node": "^22.14.0",
     "autoprefixer": "^10.4.21",
+    "netlify-cli": "^19.0.0",
     "tailwindcss": "^4.1.14",
     "typescript": "~5.8.2"
   }

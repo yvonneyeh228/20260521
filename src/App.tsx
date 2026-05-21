@@ -28,7 +28,6 @@ import { parseCSV } from "./utils/csvParser";
 import CsvTablePreview from "./components/CsvTablePreview";
 import DataVisualizer from "./components/DataVisualizer";
 import { AnalysisRecord } from "./types";
-import { GoogleGenAI } from "@google/genai";
 
 const DEFAULT_SYSTEM_INSTRUCTION = `你是一位專業的資料分析師。
 你的任務是接收一段 CSV 或表格結構的原始數據，理解其欄位意義，並提出精確的摘要報告與洞察。
@@ -52,7 +51,7 @@ const DEFAULT_SYSTEM_INSTRUCTION = `你是一位專業的資料分析師。
 export default function App() {
   // State for API Key
   const [apiKey, setApiKey] = useState<string>(() => {
-    return localStorage.getItem("gemini_api_key") || (import.meta.env.VITE_GEMINI_API_KEY as string) || "";
+    return localStorage.getItem("gemini_api_key") || "";
   });
   const [showApiKey, setShowApiKey] = useState<boolean>(false);
   const [isKeySaved, setIsKeySaved] = useState<boolean>(() => {
@@ -217,12 +216,8 @@ export default function App() {
     return () => clearInterval(intervalId);
   }, [loading]);
 
-  // Client-side API Call via GoogleGenAI SDK
+  // API Call via Netlify Function proxy
   const handleTriggerAnalysis = async () => {
-    if (!apiKey.trim()) {
-      setErrorMessage("請先設定您的 Gemini API 金鑰 (GEMINI_API_KEY)！您可以直接在上方設定欄輸入，或在專案根目錄配置 .env.local 檔案。");
-      return;
-    }
     if (!csvText.trim()) {
       setErrorMessage("請提供 CSV 數據內容！您可以直接貼在文字方塊，或是拖曳上傳本地 CSV 檔案。");
       return;
@@ -233,29 +228,24 @@ export default function App() {
     setInsights("");
 
     try {
-      // Initialize GoogleGenAI SDK on client side
-      const ai = new GoogleGenAI({ apiKey: apiKey.trim() });
-      
-      const prompt = `
-這是使用者提供需要分析的 CSV 數據內容：
-\`\`\`csv
-${csvText}
-\`\`\`
-
-${customQuestion && customQuestion.trim() ? `使用者特別關注的問題與想獲得的解答：\n${customQuestion}` : "請全面分析這份數據。"}
-
-請嚴格根據隨附的系統自訂角色指示（System Instruction）進行深入拆解，產出詳實、專業且高水準的繁體中文分析洞察。`;
-
-      const response = await ai.models.generateContent({
-        model: "gemini-2.5-flash",
-        contents: prompt,
-        config: {
+      const res = await fetch("/.netlify/functions/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          csvText,
           systemInstruction: systemInstruction || DEFAULT_SYSTEM_INSTRUCTION,
-          temperature: 0.2,
-        }
+          customQuestion: customQuestion?.trim() || "",
+          apiKey: apiKey.trim() || undefined,
+        }),
       });
 
-      const resultText = response.text || "AI 數據分析未產生任何內容。";
+      const data = await res.json();
+
+      if (!res.ok) {
+        throw new Error(data.error || `伺服器回應錯誤 (HTTP ${res.status})`);
+      }
+
+      const resultText = data.text || "AI 數據分析未產生任何內容。";
       setInsights(resultText);
 
       // Save record in history locally
@@ -279,7 +269,7 @@ ${customQuestion && customQuestion.trim() ? `使用者特別關注的問題與�
 
     } catch (err: any) {
       console.error(err);
-      setErrorMessage(err.message || "呼叫 Gemini API 時發生錯誤，請檢查您的金鑰是否正確，或網路連線是否正常。");
+      setErrorMessage(err.message || "呼叫分析 API 時發生錯誤，請檢查伺服器端金鑰設定或網路連線。");
     } finally {
       setLoading(false);
     }
@@ -401,7 +391,7 @@ ${customQuestion && customQuestion.trim() ? `使用者特別關注的問題與�
                 AI 數據分析與洞察工具
               </h1>
               <span className="text-[10px] sm:text-xs text-gray-400 font-medium hidden sm:inline">
-                由 Google Gemini 自然語言模型驅動 • 零伺服器架構的純前端分析工具
+                由 Google Gemini 自然語言模型驅動 • Netlify 無伺服器架構
               </span>
             </div>
           </div>
@@ -436,8 +426,8 @@ ${customQuestion && customQuestion.trim() ? `使用者特別關注的問題與�
             
             <div className="flex flex-col gap-2">
               <label className="text-xs font-semibold text-gray-400 flex items-center justify-between">
-                <span>請輸入 Gemini API Key</span>
-                <span className="text-[10px] text-gray-505 font-mono">GEMINI_API_KEY</span>
+                <span>Gemini API Key（選填，覆寫伺服器端金鑰）</span>
+                <span className="text-[10px] text-gray-505 font-mono">可選</span>
               </label>
               
               <div className="relative flex items-center">
@@ -462,7 +452,7 @@ ${customQuestion && customQuestion.trim() ? `使用者特別關注的問題與�
               
               <div className="flex items-center justify-between mt-1">
                 <span className="text-[10px] text-gray-500">
-                  {isKeySaved ? "✓ 金鑰已儲存至瀏覽器本機快取" : "金鑰尚未儲存"}
+                  {isKeySaved ? "✓ 金鑰已儲存至瀏覽器本機快取" : "留空則使用伺服器端金鑰"}
                 </span>
                 <button
                   onClick={handleSaveApiKey}
@@ -734,7 +724,7 @@ ${customQuestion && customQuestion.trim() ? `使用者特別關注的問題與�
                     AI 分析洞察報告
                   </h3>
                   <p className="text-xs text-gray-400 mt-0.5">
-                    由 Gemini 語言模型直接於您的瀏覽器推演出具智慧度的數據拆解。
+                    由 Gemini 語言模型透過 Netlify 無伺服器函式推演出具智慧度的數據拆解。
                   </p>
                 </div>
               </div>
@@ -853,7 +843,7 @@ ${customQuestion && customQuestion.trim() ? `使用者特別關注的問題與�
           <span>AI 數據分析與洞察工具</span>
         </div>
         <div className="flex space-x-4">
-          <span>純前端架構 (Client-Only)</span>
+          <span>Netlify Functions 架構</span>
           <span>Google GenAI SDK</span>
         </div>
       </footer>
